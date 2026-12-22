@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jasp-stats"
+version = "0.1.0"
+description = "Shared R-parity frequentist statistical primitives (quantiles, normality tests, p-value adjustments, Vovk-Sellke MPR, and effect-size CIs) for NEO JASP Python modules."
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.13",
+]
+
+[project.urls]
+Repository = "https://github.com/RensDofferhoff/jasp-stats"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jasp_stats"]
