@@ -46,7 +46,14 @@ def shapiro_francia(values: np.ndarray | Sequence[float]) -> tuple[float, float]
     arr = np.asarray(values, dtype=np.float64)
     arr = arr[np.isfinite(arr)]
     n = len(arr)
-    if n < 5 or n > 5000 or float(np.ptp(arr)) == 0.0:
+    if n < 5 or n > 5000 or bool(np.all(arr == arr[0])):
+        return (math.nan, math.nan)
+    scale = float(np.max(np.abs(arr)))
+    if not math.isfinite(scale) or scale == 0.0:
+        return (math.nan, math.nan)
+    if scale >= 1e100 or scale <= 1e-100:
+        arr = arr / scale
+    if float(np.ptp(arr)) == 0.0:
         return (math.nan, math.nan)
     x_sorted = np.sort(arr)
     probs = (np.arange(1, n + 1, dtype=np.float64) - 0.375) / (n + 0.25)
@@ -73,10 +80,19 @@ def multivariate_shapiro(mat: np.ndarray) -> tuple[float, float]:
         return shapiro_wilk_safe(arr[:, 0])
     if n < 12 or n > 5000 or p < 2:
         return (math.nan, math.nan)
+    # Uniform positive rescaling preserves (X - mean) @ S^{-1/2} identically while preventing S overflow/underflow
+    scale = float(np.max(np.abs(arr)))
+    if not math.isfinite(scale) or scale == 0.0:
+        return (math.nan, math.nan)
+    if scale >= 1e100 or scale <= 1e-100:
+        arr = arr / scale
     s_mat = np.atleast_2d(np.cov(arr, rowvar=False))
+    if not bool(np.all(np.isfinite(s_mat))):
+        return (math.nan, math.nan)
     try:
         evals, evecs = np.linalg.eigh(s_mat)
-        if np.any(evals <= 1e-12):
+        max_ev = float(np.max(evals))
+        if not math.isfinite(max_ev) or max_ev <= 0.0 or np.any(evals <= max_ev * 1e-12):
             return (math.nan, math.nan)
         s_inv_sqrt = (evecs / np.sqrt(evals)) @ evecs.T
         z_mat = (arr - np.mean(arr, axis=0)) @ s_inv_sqrt
@@ -104,8 +120,17 @@ def royston_test(mat: np.ndarray) -> tuple[float, float]:
     if n < 4 or n > 2000 or p < 2:
         return (math.nan, math.nan)
     z = np.zeros(p, dtype=np.float64)
+    scaled_arr = np.empty_like(arr)
     for j in range(p):
         col = arr[:, j]
+        if bool(np.all(col == col[0])):
+            return (math.nan, math.nan)
+        c_scale = float(np.max(np.abs(col)))
+        if not math.isfinite(c_scale) or c_scale == 0.0:
+            return (math.nan, math.nan)
+        if c_scale >= 1e100 or c_scale <= 1e-100:
+            col = col / c_scale
+        scaled_arr[:, j] = col
         if float(np.std(col, ddof=1)) <= 0.0:
             return (math.nan, math.nan)
         w = float(stats.shapiro(col).statistic)
@@ -125,7 +150,7 @@ def royston_test(mat: np.ndarray) -> tuple[float, float]:
     u = 0.715
     ln_n = math.log(n)
     v = 0.21364 + 0.015124 * (ln_n**2) - 0.0018034 * (ln_n**3)
-    r_mat = np.abs(np.corrcoef(arr, rowvar=False))
+    r_mat = np.abs(np.corrcoef(scaled_arr, rowvar=False))
     nc = (r_mat**5) * (1.0 - (u / v) * (1.0 - r_mat) ** u)
     t_off = (float(np.sum(nc)) - p) / (p**2 - p)
     e_val = p / (1.0 + (p - 1.0) * t_off)

@@ -144,6 +144,25 @@ def ordinal_quantile(
     return out
 
 
+def _safe_std_1d(arr: np.ndarray, ddof: int = 1) -> float:
+    n = len(arr)
+    if n <= ddof:
+        return math.nan
+    scale = float(np.max(np.abs(arr)))
+    if not math.isfinite(scale):
+        return math.nan
+    if scale == 0.0:
+        return 0.0
+    if 1e-100 < scale < 1e100:
+        return float(np.std(arr, ddof=ddof))
+    scaled = arr / scale
+    dev = scaled - float(np.mean(scaled))
+    dev_scale = float(np.max(np.abs(dev)))
+    if dev_scale == 0.0:
+        return 0.0
+    return float(np.std(dev / dev_scale, ddof=ddof)) * dev_scale * scale
+
+
 def bw_nrd0(values: np.ndarray | Sequence[float]) -> float:
     """R `stats::bw.nrd0` Silverman rule-of-thumb Gaussian KDE bandwidth."""
     arr = np.asarray(values, dtype=np.float64)
@@ -151,11 +170,11 @@ def bw_nrd0(values: np.ndarray | Sequence[float]) -> float:
     n = len(arr)
     if n < 2:
         return 1.0
-    if bool(np.all(arr == arr[0])) or float(np.ptp(arr)) == 0.0:
+    if bool(np.all(arr == arr[0])):
         hi = 0.0
         iqr_scale = 0.0
     else:
-        hi = float(np.std(arr, ddof=1))
+        hi = _safe_std_1d(arr, ddof=1)
         q75, q25 = r_quantile(arr, [0.75, 0.25], qtype=7).tolist()
         iqr_scale = (q75 - q25) / 1.34
     lo = min(hi, iqr_scale) if iqr_scale > 0.0 else hi

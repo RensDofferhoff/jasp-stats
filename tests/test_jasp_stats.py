@@ -111,3 +111,36 @@ def test_effect_size_helpers() -> None:
 
     se, r_lo, r_hi = js.rank_biserial_se_and_ci(0.4, 20, 20, 0.95)
     assert se > 0.0 and r_lo is not None and r_hi is not None and r_lo < 0.4 < r_hi
+
+
+@pytest.mark.parametrize("scale", [1e99, 1e200, 1e-100, 1e-200])
+def test_extreme_scale_invariance_normality_and_bandwidth(scale: float) -> None:
+    import warnings
+
+    rng = np.random.default_rng(2026)
+    x = rng.normal(size=50)
+    mat = rng.normal(size=(50, 3))
+
+    bw_ref = js.bw_nrd0(x)
+    sw_ref = js.shapiro_wilk_safe(x)
+    sf_ref = js.shapiro_francia(x)
+    mv_ref = js.multivariate_shapiro(mat)
+    roy_ref = js.royston_test(mat)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        bw = js.bw_nrd0(x * scale)
+        sw = js.shapiro_wilk_safe(x * scale)
+        sf = js.shapiro_francia(x * scale)
+        mv = js.multivariate_shapiro(mat * scale)
+        roy = js.royston_test(mat * scale)
+    assert [w for w in caught if issubclass(w.category, RuntimeWarning)] == []
+    assert bw == pytest.approx(bw_ref * scale, rel=1e-11, abs=0.0)
+    assert sw[0] == pytest.approx(sw_ref[0], rel=1e-11)
+    assert sw[1] == pytest.approx(sw_ref[1], rel=1e-11)
+    assert sf[0] == pytest.approx(sf_ref[0], rel=1e-11)
+    assert sf[1] == pytest.approx(sf_ref[1], rel=1e-11)
+    assert mv[0] == pytest.approx(mv_ref[0], rel=1e-11)
+    assert mv[1] == pytest.approx(mv_ref[1], rel=1e-11)
+    assert roy[0] == pytest.approx(roy_ref[0], rel=1e-11)
+    assert roy[1] == pytest.approx(roy_ref[1], rel=1e-11)
