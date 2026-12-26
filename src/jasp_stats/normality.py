@@ -23,7 +23,14 @@ def shapiro_wilk(
     n = len(arr)
     if n < 3 or n > 5000:
         return (math.nan, math.nan)
-    if bool(np.all(arr == arr[0])) or float(np.ptp(arr)) == 0.0:
+    if bool(np.all(arr == arr[0])):
+        return (math.nan, math.nan)
+    scale = float(np.max(np.abs(arr)))
+    if not math.isfinite(scale) or scale == 0.0:
+        return (math.nan, math.nan)
+    if scale >= 1e100 or scale <= 1e-100:
+        arr = arr / scale
+    if float(np.ptp(arr)) == 0.0:
         return (math.nan, math.nan)
     res = stats.shapiro(arr)
     return (float(res.statistic), float(res.pvalue))
