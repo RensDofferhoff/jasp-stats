@@ -6,7 +6,6 @@ import math
 from typing import Literal, Sequence
 
 import numpy as np
-from scipy import stats
 
 Alternative = Literal["two-sided", "greater", "less"]
 
@@ -101,6 +100,8 @@ def t_ci(
     """Student-t confidence interval for two-sided or one-sided alternatives."""
     if not (math.isfinite(est) and math.isfinite(se) and math.isfinite(df) and df > 0.0):
         return (None, None)
+    from scipy import stats
+
     alpha = 1.0 - ci_level
     if alternative == "greater":
         crit = float(stats.t.ppf(1.0 - alpha, df=df))
@@ -121,6 +122,8 @@ def z_ci(
     """Normal (z) confidence interval for two-sided or one-sided alternatives."""
     if not (math.isfinite(est) and math.isfinite(se)):
         return (None, None)
+    from scipy import stats
+
     alpha = 1.0 - ci_level
     if alternative == "greater":
         crit = float(stats.norm.ppf(1.0 - alpha))

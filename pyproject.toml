@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "jasp-stats"
 version = "0.1.0"
-description = "Shared R-parity frequentist statistical primitives (quantiles, normality tests, p-value adjustments, Vovk-Sellke MPR, and effect-size CIs) for NEO JASP Python modules."
+description = "Canonical R-parity pure NumPy/SciPy frequentist statistical library (quantiles, normality, moments, nonparametric tests, correlations, time series, Prophet, design matrices, GLM/polr, profiled REML/ML LMM, resampling, and post-hoc tests) for NEO JASP Python modules."
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",

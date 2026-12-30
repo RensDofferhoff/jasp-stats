@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import math
 
-from scipy import optimize, stats
-
 from .inference import Alternative
 
 
@@ -39,6 +37,7 @@ def noncentral_t_ci_for_d(
     """Exact noncentral-t CI for standardized effect size `d = t_stat * scale_factor`."""
     if not (math.isfinite(t_stat) and math.isfinite(df) and df > 0.0 and scale_factor > 0.0):
         return (None, None)
+    from scipy import optimize, stats
 
     alpha = 1.0 - ci_level
     if alternative == "greater":
@@ -102,6 +101,8 @@ def rank_biserial_se_and_ci(
     """SE and Fisher-z CI for rank-biserial correlation (matches Classic JASP `jaspTTests`)."""
     if not math.isfinite(r_rb):
         return (float("nan"), None, None)
+    from scipy import stats
+
     if n2 is None:
         se = math.sqrt((2.0 * n1**3 + 3.0 * n1**2 + n1) / 6.0) / (n1 * (n1 + 1.0) / 2.0)
     else:
