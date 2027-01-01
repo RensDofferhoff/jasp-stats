@@ -558,6 +558,114 @@ def eval_profiled(
     )
 
 
+def _eval_profiled_and_grad(
+    theta: np.ndarray,
+    pre: LmmCrossProducts,
+    blocks: Sequence[RandomEffectBlock],
+    *,
+    reml: bool = True,
+) -> tuple[float, np.ndarray]:
+    """Evaluate exact profiled REML/ML deviance and its analytic gradient w.r.t. `theta`."""
+    ev = eval_profiled(theta, pre, blocks, reml=reml, need_details=True)
+    if len(blocks) == 0:
+        return ev.crit, np.empty(0, dtype=np.float64)
+    if not math.isfinite(ev.crit) or ev.L_chol is None or pre.G_zz is None:
+        return 1e30, np.zeros(len(theta), dtype=np.float64)
+
+    t_list = _unpack_T_list(theta, blocks)
+    L = ev.L_chol
+    p = pre.p
+    q_tot = pre.q_tot
+
+    if len(blocks) == 1 and blocks[0].q == 1:
+        l_diag = np.diag(L)
+        inv_l2 = 1.0 / (l_diag * l_diag)
+        t00 = float(t_list[0][0, 0])
+        g_diag = np.diag(pre.G_zz)
+        m1_sum = float(np.sum(t00 * g_diag * inv_l2))
+        if reml and p > 0:
+            W = ev.R_zx / l_diag[:, None]
+            A_zx = pre.G_zx - (t00 * g_diag)[:, None] * W
+            m2_sum = -float(np.sum((A_zx @ ev.vcov_unscaled) * W))
+        else:
+            m2_sum = 0.0
+        r_z = pre.g_zy - (pre.G_zx @ ev.beta if p > 0 else 0.0) - (t00 * g_diag) * ev.u
+        inv_s2 = 1.0 / max(ev.sigma * ev.sigma, 1e-300)
+        m3_sum = -inv_s2 * float(np.dot(r_z, ev.u))
+        g_val = 2.0 * (m1_sum + m2_sum + m3_sum)
+        return ev.crit, np.array([g_val if math.isfinite(g_val) else 0.0], dtype=np.float64)
+
+    Linv = linalg.solve_triangular(L, np.eye(q_tot, dtype=np.float64), lower=True, check_finite=False)
+    c_inv = Linv.T @ Linv
+    Lam_cinv = _apply_lambda_right(c_inv, t_list, blocks, transpose=False)
+    Lam_u = _apply_lambda_right(ev.u, t_list, blocks, transpose=False)
+    r_z = pre.g_zy - (pre.G_zx @ ev.beta if p > 0 else 0.0) - pre.G_zz @ Lam_u
+    inv_s2 = 1.0 / max(ev.sigma * ev.sigma, 1e-300)
+
+    if reml and p > 0:
+        W = linalg.solve_triangular(L, ev.R_zx, lower=True, trans="T", check_finite=False)
+        Lam_W = _apply_lambda_right(W, t_list, blocks, transpose=False)
+        A_zx_Vb = (pre.G_zx - pre.G_zz @ Lam_W) @ ev.vcov_unscaled
+    else:
+        W = None
+        A_zx_Vb = None
+
+    grad = np.empty(len(theta), dtype=np.float64)
+    g_pos = 0
+    off = 0
+    for blk in blocks:
+        q = blk.q
+        jg = blk.n_groups
+        span = jg * q
+        sl = slice(off, off + span)
+        if q == 1:
+            m1_d = np.einsum("ij,ji->i", pre.G_zz[sl, :], Lam_cinv[:, sl])
+            m3_d = -inv_s2 * (r_z[sl] * ev.u[sl])
+            if A_zx_Vb is not None and W is not None:
+                m2_d = -np.sum(A_zx_Vb[sl, :] * W[sl, :], axis=1)
+                grad[g_pos] = float(2.0 * np.sum(m1_d + m2_d + m3_d))
+            else:
+                grad[g_pos] = float(2.0 * np.sum(m1_d + m3_d))
+            g_pos += 1
+        else:
+            G_blk = np.zeros((q, q), dtype=np.float64)
+            M1_sl = pre.G_zz[sl, :] @ Lam_cinv[:, sl]
+            for j in range(jg):
+                s = j * q
+                G_blk += M1_sl[s : s + q, s : s + q]
+                G_blk -= inv_s2 * np.outer(r_z[off + s : off + s + q], ev.u[off + s : off + s + q])
+                if A_zx_Vb is not None and W is not None:
+                    G_blk -= A_zx_Vb[off + s : off + s + q, :] @ W[off + s : off + s + q, :].T
+            G_blk *= 2.0
+            for c in range(q):
+                for r in range(c, q):
+                    grad[g_pos] = float(G_blk[r, c])
+                    g_pos += 1
+        off += span
+
+    if not np.all(np.isfinite(grad)):
+        grad = np.where(np.isfinite(grad), grad, 0.0)
+    return ev.crit, grad
+
+
+def _projected_grad_inf(
+    grad: np.ndarray | None,
+    theta: np.ndarray,
+    diag_idx: Sequence[int],
+) -> float:
+    """Box-constrained projected gradient infinity-norm (0 on active lower bounds with grad >= 0)."""
+    if grad is None:
+        return math.inf
+    g = np.asarray(grad, dtype=np.float64)
+    if g.shape != theta.shape or not np.all(np.isfinite(g)):
+        return math.inf
+    pg = np.abs(g)
+    for j in diag_idx:
+        if theta[j] <= 1e-12 and g[j] >= 0.0:
+            pg[j] = 0.0
+    return float(np.max(pg)) if len(pg) > 0 else 0.0
+
+
 def _optimize_theta(
     pre: LmmCrossProducts,
     blocks: Sequence[RandomEffectBlock],
@@ -572,6 +680,10 @@ def _optimize_theta(
         ev = eval_profiled(init, pre, blocks, reml=reml, need_details=True)
         return init, ev, True, []
 
+    use_grad = pre.G_zz is not None and (
+        (len(blocks) == 1 and blocks[0].q == 1) or pre.q_tot <= 400
+    )
+
     def _obj(th: np.ndarray) -> float:
         if check_cancelled is not None:
             check_cancelled()
@@ -581,11 +693,48 @@ def _optimize_theta(
         except Exception:
             return 1e30
 
-    starts: list[np.ndarray] = []
+    def _obj_grad(th: np.ndarray) -> tuple[float, np.ndarray]:
+        if check_cancelled is not None:
+            check_cancelled()
+        try:
+            return _eval_profiled_and_grad(th, pre, blocks, reml=reml)
+        except Exception:
+            return 1e30, np.zeros(len(init), dtype=np.float64)
+
+    lbfgs_opts = (
+        {"ftol": 1e-14 if use_grad else 1e-12, "gtol": 1e-8, "maxiter": 300}
+        if polish
+        else {"ftol": 1e-9, "gtol": 1e-6, "maxiter": 100}
+    )
+
+    def _is_converged(r_obj: optimize.OptimizeResult, pg_val: float) -> bool:
+        return (bool(r_obj.success) and pg_val <= 1e-5) or (use_grad and pg_val <= 1e-7)
+
+    def _run_lbfgs(st: np.ndarray) -> tuple[optimize.OptimizeResult, np.ndarray, float, float]:
+        r_try = optimize.minimize(
+            _obj_grad if use_grad else _obj,
+            st,
+            method="L-BFGS-B",
+            jac=use_grad,
+            bounds=bounds,
+            options=lbfgs_opts,
+        )
+        tc = r_try.x.copy()
+        tc[diag_idx] = np.maximum(0.0, tc[diag_idx])
+        fc = float(r_try.fun) if (np.array_equal(tc, r_try.x) and math.isfinite(float(r_try.fun))) else _obj(tc)
+        pg = _projected_grad_inf(r_try.jac, tc, diag_idx)
+        return r_try, tc, fc, pg
+
     if theta_start is not None and len(theta_start) == len(init):
-        starts.append(theta_start.copy())
-        if polish:
-            starts.append(init.copy())
+        res, th_best, f_best, pg_best = _run_lbfgs(theta_start.copy())
+        need_cold = polish and (
+            (not _is_converged(res, pg_best))
+            or any(float(th_best[j]) <= 1e-6 for j in diag_idx)
+        )
+        if need_cold:
+            r_cold, tc_cold, fc_cold, pg_cold = _run_lbfgs(init.copy())
+            if fc_cold < f_best:
+                res, th_best, f_best, pg_best = r_cold, tc_cold, fc_cold, pg_cold
     else:
         best_val = math.inf
         x0 = init.copy()
@@ -596,28 +745,9 @@ def _optimize_theta(
             if v < best_val:
                 best_val = v
                 x0 = cand
-        starts.append(x0)
+        res, th_best, f_best, pg_best = _run_lbfgs(x0)
 
-    lbfgs_opts = (
-        {"ftol": 1e-12, "gtol": 1e-8, "maxiter": 300}
-        if polish
-        else {"ftol": 1e-9, "gtol": 1e-6, "maxiter": 100}
-    )
-    res = None
-    th_best = starts[0].copy()
-    f_best = math.inf
-    for st in starts:
-        r_try = optimize.minimize(_obj, st, method="L-BFGS-B", bounds=bounds, options=lbfgs_opts)
-        tc = r_try.x.copy()
-        tc[diag_idx] = np.maximum(0.0, tc[diag_idx])
-        fc = _obj(tc)
-        if fc < f_best:
-            res = r_try
-            th_best = tc
-            f_best = fc
-    assert res is not None
-
-    if polish and len(init) <= 12:
+    if polish and len(init) <= 12 and not _is_converged(res, pg_best):
         def _obj_clamp(th: np.ndarray) -> float:
             tc = th.copy()
             tc[diag_idx] = np.maximum(0.0, tc[diag_idx])

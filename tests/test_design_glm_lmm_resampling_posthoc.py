@@ -265,6 +265,55 @@ def test_lmm_reml_ml_multiblock_satt_kr_and_extreme_scale() -> None:
     assert fit_hi.t_val == pytest.approx(fit_reml.t_val, rel=1e-5)
     assert fit_lo.t_val == pytest.approx(fit_reml.t_val, rel=1e-5)
 
+    # Analytic profiled deviance gradient matches central finite differences (REML & ML, single & crossed)
+    for blks in ([blk_int], [blk_slope], [blk_int, blk_item]):
+        pre_g = lmm.precompute_lmm_cross(X, y, blks)
+        init_g, _, diag_g = lmm._theta_spec(blks)
+        th_test = init_g.copy()
+        th_test[diag_g] = 0.75
+        if len(th_test) > len(diag_g):
+            th_test[1] = -0.15
+        for reml_flag in (True, False):
+            f0, g_an = lmm._eval_profiled_and_grad(th_test, pre_g, blks, reml=reml_flag)
+            assert math.isfinite(f0) and np.all(np.isfinite(g_an))
+            h = 1e-5
+            g_fd = np.array(
+                [
+                    (
+                        lmm.eval_profiled(th_test + h * np.eye(len(th_test))[i], pre_g, blks, reml=reml_flag).crit
+                        - lmm.eval_profiled(th_test - h * np.eye(len(th_test))[i], pre_g, blks, reml=reml_flag).crit
+                    )
+                    / (2.0 * h)
+                    for i in range(len(th_test))
+                ]
+            )
+            assert g_an == pytest.approx(g_fd, rel=1e-5, abs=1e-6)
+
+    # Projected-gradient norm zeroes active lower bounds with non-negative gradient only
+    assert lmm._projected_grad_inf(np.array([2.5, -0.1, 1e-7]), np.array([0.0, 0.2, 0.0]), [0, 2]) == pytest.approx(0.1)
+    assert lmm._projected_grad_inf(np.array([-0.4, 0.0]), np.array([0.0, 0.5]), [0]) == pytest.approx(0.4)
+    assert math.isinf(lmm._projected_grad_inf(None, np.array([0.5]), [0]))
+
+    # _optimize_theta skips Nelder-Mead when L-BFGS-B converges cleanly with pg <= 1e-5
+    from scipy import optimize as _sp_opt
+
+    pre_c = lmm.precompute_lmm_cross(X, y, [blk_int, blk_item])
+    methods_used: list[str] = []
+    orig_minimize = _sp_opt.minimize
+
+    def _spy_minimize(*args, **kwargs):
+        methods_used.append(str(kwargs.get("method", "")))
+        return orig_minimize(*args, **kwargs)
+
+    _sp_opt.minimize = _spy_minimize
+    try:
+        th_c, ev_c, ok_c, _ = lmm._optimize_theta(pre_c, [blk_int, blk_item], reml=True, polish=True)
+    finally:
+        _sp_opt.minimize = orig_minimize
+    assert ok_c and math.isfinite(ev_c.crit)
+    assert "L-BFGS-B" in methods_used
+    assert "Nelder-Mead" not in methods_used
+
 
 # ── Resampling (Percentile & BCa Bootstrap) ──────────────────────────────────
 
